@@ -29,6 +29,10 @@ jobs:
       - name: Verify KFP v2 IR YAML Compilation
         run: uv run python -m pipelines.runner --compile-only
 
-      - name: Run Unit & Integration Tests
-        run: uv run pytest --cov=src --cov=pipelines --cov=services --cov-report=term-missing
+      - name: Validate Docker Compose & Kubernetes Manifests
+        run: |
+          uv run python -c "import yaml; yaml.safe_load(open('docker-compose.yml')); yaml.safe_load(open('docker-compose.observability.yml')); docs = list(yaml.safe_load_all(open('k8s/platform/deployments.yaml'))); assert len(docs) >= 7"
+
+      - name: Run Unit & Integration Tests (with Coverage Gate)
+        run: uv run pytest --cov=src --cov=pipelines --cov=services --cov-report=term-missing --cov-fail-under=75
 

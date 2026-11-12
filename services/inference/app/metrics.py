@@ -26,6 +26,11 @@ FEAST_ONLINE_FALLBACK_TOTAL = Counter(
     labelnames=["feature_name"],
 )
 
+FEAST_CIRCUIT_ERRORS_TOTAL = Counter(
+    "feast_online_circuit_errors_total",
+    "Count of Feast online store failures or open-circuit degraded fallbacks.",
+)
+
 KAFKA_EMIT_TOTAL = Counter(
     "inference_kafka_emit_total",
     "Inference telemetry events sent or dropped by the async Kafka producer.",

@@ -202,11 +202,19 @@ services:
       SCHEMA_REGISTRY_ENABLED: ${SCHEMA_REGISTRY_ENABLED:-true}
       SCHEMA_REGISTRY_STRICT: ${SCHEMA_REGISTRY_STRICT:-true}
       SCHEMA_REGISTRY_COMPATIBILITY: ${SCHEMA_REGISTRY_COMPATIBILITY:-BACKWARD}
+      API_ADMIN_TOKEN: ${API_ADMIN_TOKEN:-}
+      API_INFERENCE_TOKEN: ${API_INFERENCE_TOKEN:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin_dev}
     ports:
       - "8000:8000"
     command: ["uvicorn", "services.inference.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     restart: unless-stopped
 
   drift-worker:
@@ -238,6 +246,12 @@ services:
     ports:
       - "8001:8001"
     command: ["python", "-m", "services.drift_worker.worker"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/metrics')\""]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
     restart: unless-stopped
 
   retrain-controller:
@@ -267,11 +281,18 @@ services:
       SCHEMA_REGISTRY_ENABLED: ${SCHEMA_REGISTRY_ENABLED:-true}
       SCHEMA_REGISTRY_STRICT: ${SCHEMA_REGISTRY_STRICT:-true}
       SCHEMA_REGISTRY_COMPATIBILITY: ${SCHEMA_REGISTRY_COMPATIBILITY:-BACKWARD}
+      API_ADMIN_TOKEN: ${API_ADMIN_TOKEN:-}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin_dev}
     ports:
       - "8002:8002"
     command: ["python", "-m", "services.retrain_controller.controller"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8002/metrics')\""]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
     restart: unless-stopped
 
 volumes:

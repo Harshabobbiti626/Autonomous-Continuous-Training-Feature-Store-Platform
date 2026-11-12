@@ -78,6 +78,11 @@ class AsyncTelemetryProducer:
             event,
         )
 
+    @property
+    def queue_depth(self) -> int:
+        """Current buffered event count waiting in the async telemetry queue."""
+        return self._queue.qsize()
+
     def enqueue(self, event: InferenceEvent) -> bool:
         """Non-blocking enqueue; drops telemetry cleanly if queue is saturated."""
         try:

@@ -10,6 +10,7 @@ from typing import Any
 import boto3
 import pandas as pd
 from botocore.client import BaseClient
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from mlops_common.config import PlatformSettings
@@ -26,6 +27,11 @@ class S3StorageClient:
             aws_access_key_id=settings.aws_access_key_id,
             aws_secret_access_key=settings.aws_secret_access_key,
             region_name=settings.aws_default_region,
+            config=Config(
+                connect_timeout=3,
+                read_timeout=15,
+                retries={"mode": "standard", "max_attempts": 4},
+            ),
         )
 
     def ensure_buckets(self, buckets: list[str]) -> None:

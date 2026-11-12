@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from mlflow.exceptions import MlflowException
 from mlflow.tracking import MlflowClient
-from sklearn.metrics import average_precision_score, f1_score, roc_auc_score
+from sklearn.metrics import average_precision_score, brier_score_loss, f1_score, roc_auc_score
 
 from mlops_common.config import PlatformSettings
 from mlops_common.logging import get_logger
@@ -51,6 +51,7 @@ def _score_model(model_uri: str, x_test: pd.DataFrame, y_test: np.ndarray) -> di
         "pr_auc": float(average_precision_score(y_test, preds)),
         "roc_auc": float(roc_auc_score(y_test, preds)) if len(np.unique(y_test)) > 1 else 0.5,
         "f1": float(f1_score(y_test, y_pred, zero_division=0)),
+        "brier_score": float(brier_score_loss(y_test, preds)),
     }
 
 
@@ -174,6 +175,12 @@ def evaluate_and_promote_champion(
         challenger_version,
         "promotion_status",
         "promoted_to_champion",
+    )
+    client.set_model_version_tag(
+        settings.mlflow_model_name,
+        challenger_version,
+        "challenger_brier_score",
+        f"{challenger_scores['brier_score']:.6f}",
     )
 
     if sync_baseline_to_s3:

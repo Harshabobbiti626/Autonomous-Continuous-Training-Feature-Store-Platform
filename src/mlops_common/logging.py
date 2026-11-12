@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 correlation_id_ctx: ContextVar[str] = ContextVar("correlation_id", default="-")
+traceparent_ctx: ContextVar[str] = ContextVar("traceparent", default="-")
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -26,6 +27,7 @@ class JsonLogFormatter(logging.Formatter):
             "service": self.service_name,
             "logger": record.name,
             "correlation_id": getattr(record, "correlation_id", correlation_id_ctx.get()),
+            "traceparent": getattr(record, "traceparent", traceparent_ctx.get()),
             "message": record.getMessage(),
         }
         extra_fields = getattr(record, "extra_fields", None)

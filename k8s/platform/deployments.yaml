@@ -14,6 +14,7 @@ stringData:
   POSTGRES_PASSWORD: "REPLACE_WITH_PROD_SECRET"
   AWS_ACCESS_KEY_ID: "minioadmin"
   AWS_SECRET_ACCESS_KEY: "REPLACE_WITH_PROD_SECRET"
+  API_ADMIN_TOKEN: "REPLACE_WITH_PROD_SECRET"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -53,10 +54,16 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: inference-api
           image: mlops-platform:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           command:
             [
               "uvicorn",
@@ -73,6 +80,12 @@ spec:
                 name: mlops-config
             - secretRef:
                 name: mlops-secrets
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            failureThreshold: 12
+            periodSeconds: 5
           readinessProbe:
             httpGet:
               path: /ready
@@ -123,10 +136,16 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: drift-worker
           image: mlops-platform:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           command: ["python", "-m", "services.drift_worker.worker"]
           ports:
             - containerPort: 8001
@@ -135,6 +154,18 @@ spec:
                 name: mlops-config
             - secretRef:
                 name: mlops-secrets
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 8001
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 8001
+            initialDelaySeconds: 20
+            periodSeconds: 30
           resources:
             requests:
               cpu: "250m"
@@ -142,6 +173,18 @@ spec:
             limits:
               cpu: "1000m"
               memory: "1Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: drift-worker
+  namespace: mlops-platform
+spec:
+  selector:
+    app: drift-worker
+  ports:
+    - port: 8001
+      targetPort: 8001
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -161,10 +204,16 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: retrain-controller
           image: mlops-platform:latest
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           command: ["python", "-m", "services.retrain_controller.controller"]
           ports:
             - containerPort: 8002
@@ -173,6 +222,18 @@ spec:
                 name: mlops-config
             - secretRef:
                 name: mlops-secrets
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 8002
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: 8002
+            initialDelaySeconds: 20
+            periodSeconds: 30
           resources:
             requests:
               cpu: "200m"
@@ -180,3 +241,46 @@ spec:
             limits:
               cpu: "500m"
               memory: "768Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: retrain-controller
+  namespace: mlops-platform
+spec:
+  selector:
+    app: retrain-controller
+  ports:
+    - port: 8002
+      targetPort: 8002
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inference-api-pdb
+  namespace: mlops-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: inference-api
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: inference-api-hpa
+  namespace: mlops-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: inference-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

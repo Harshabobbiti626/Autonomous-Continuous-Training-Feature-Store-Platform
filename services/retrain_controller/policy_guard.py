@@ -94,11 +94,12 @@ class PolicyGuard:
         now_iso = _to_iso(current_time)
         model_name = alert.model_name
 
+        lock_clause = " FOR UPDATE" if self.engine.dialect.name == "postgresql" else ""
         with self.engine.begin() as conn:
             row = conn.execute(
                 text(
                     "SELECT consecutive_drift_count, last_retrain_triggered_at "
-                    "FROM drift_window_state WHERE model_name = :model_name"
+                    f"FROM drift_window_state WHERE model_name = :model_name{lock_clause}"
                 ),
                 {"model_name": model_name},
             ).fetchone()

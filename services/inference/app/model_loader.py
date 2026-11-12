@@ -13,6 +13,7 @@ from mlflow.tracking import MlflowClient
 
 from mlops_common.config import PlatformSettings
 from mlops_common.logging import get_logger
+from mlops_common.resilience import retry_with_backoff
 from services.inference.app.metrics import ACTIVE_MODEL_VERSION
 
 logger = get_logger(__name__)
@@ -67,7 +68,20 @@ class AtomicModelHolder:
             if not force and self._current is not None and self._current.version == target_version:
                 return False
 
-        loaded_model = mlflow.sklearn.load_model(self.settings.champion_model_uri)
+        try:
+            loaded_model = retry_with_backoff(
+                lambda: mlflow.sklearn.load_model(self.settings.champion_model_uri),
+                max_attempts=self.settings.http_retry_max_attempts,
+                retry_on=(MlflowException, OSError),
+                operation_name=f"mlflow.load_model({self.settings.champion_model_uri})",
+            )
+        except (MlflowException, OSError) as exc:
+            logger.error(
+                "Failed loading champion model %s (keeping existing active version): %s",
+                self.settings.champion_model_uri,
+                exc,
+            )
+            return False
 
         with self._lock:
             previous_version = self._current.version if self._current else None

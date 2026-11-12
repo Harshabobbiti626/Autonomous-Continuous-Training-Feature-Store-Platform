@@ -9,6 +9,7 @@ import pandas as pd
 
 from mlops_common.config import PlatformSettings
 from mlops_common.logging import get_logger
+from mlops_common.resilience import retry_with_backoff
 from mlops_common.schemas import EVENT_TIMESTAMP_COL, TARGET_COLUMN
 from mlops_common.storage import S3StorageClient
 from pipelines.runner import PipelineExecutionResult, run_retraining_pipeline
@@ -42,6 +43,32 @@ def count_new_labeled_rows(
     return len(fresh), max_ts
 
 
+def notify_inference_reload(
+    *,
+    settings: PlatformSettings,
+    inference_reload_url: str,
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Response:
+    """Notify inference API /admin/reload with Bearer auth and bounded backoff retries."""
+    headers: dict[str, str] = {}
+    if settings.api_admin_token:
+        headers["Authorization"] = f"Bearer {settings.api_admin_token}"
+
+    def _send_reload() -> httpx.Response:
+        with httpx.Client(timeout=5.0, transport=transport) as client:
+            resp = client.post(inference_reload_url, headers=headers)
+            if resp.status_code >= 500:
+                resp.raise_for_status()
+            return resp
+
+    return retry_with_backoff(
+        _send_reload,
+        max_attempts=settings.http_retry_max_attempts,
+        retry_on=(httpx.HTTPError,),
+        operation_name=f"POST {inference_reload_url}",
+    )
+
+
 def dispatch_retraining_and_notify(
     *,
     settings: PlatformSettings,
@@ -57,11 +84,13 @@ def dispatch_retraining_and_notify(
 
     if inference_reload_url:
         try:
-            with httpx.Client(timeout=5.0) as client:
-                resp = client.post(inference_reload_url)
-                logger.info("Inference reload response (%s): %s", resp.status_code, resp.text)
+            resp = notify_inference_reload(
+                settings=settings,
+                inference_reload_url=inference_reload_url,
+            )
+            logger.info("Inference reload response (%s): %s", resp.status_code, resp.text)
         except Exception as exc:
-            logger.warning("Failed notifying inference reload endpoint: %s", exc)
+            logger.warning("Failed notifying inference reload endpoint after retries: %s", exc)
 
     return result
 

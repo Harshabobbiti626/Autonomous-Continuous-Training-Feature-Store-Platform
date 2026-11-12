@@ -91,6 +91,11 @@ class PlatformSettings(BaseSettings):
     inference_port: int = 8000
     model_reload_interval_seconds: int = Field(default=30, ge=5)
     kafka_producer_queue_maxsize: int = Field(default=2000, ge=100)
+    api_admin_token: str = ""
+    api_inference_token: str = ""
+    redis_circuit_breaker_threshold: int = Field(default=5, ge=1)
+    redis_circuit_breaker_cooldown_seconds: float = Field(default=30.0, gt=0.0)
+    http_retry_max_attempts: int = Field(default=3, ge=1)
 
     # Evidently Drift Worker
     drift_worker_metrics_port: int = 8001
