@@ -10,14 +10,14 @@
 
 Most ML systems break in production not because of the model architecture, but because of operational gaps between training and serving:
 
-| Production Failure Mode | What Usually Goes Wrong | How This Platform Solves It |
-| :--- | :--- | :--- |
-| **1. Training-Serving Skew** | Feature formulas written in Pandas/SQL during training diverge from API code in production, silently corrupting predictions. | **Feast Single Definition (`credit_risk_v1`)**: `OnDemandFeatureView` (`loan_to_avg_tx_ratio`) and entity joins run identically for offline training (`MinIO Parquet`) and online serving (`Redis < 10ms`). |
-| **2. Future Data Leakage** | Random row splits or naive joins leak post-outcome features into training sets, inflating offline accuracy that collapses live. | **Point-in-Time Joins + Chronological Splits**: Feast enforces `feature_timestamp <= event_timestamp`, and [`preprocess.py`](pipelines/logic/preprocess.py) splits strictly by time before fitting scalers/encoders. |
-| **3. Noisy Alerts & Retraining Storms** | Standard p-value drift tests trigger on large samples (`N > 500`) from tiny statistical noise, causing runaway compute bills and oscillation. | **Dual-Gate KS + Transactional Policy Guard**: Pairs Evidently KS (`p < 0.05`) with effect-size filtering (`D >= 0.10`), then requires `>= 2` consecutive windows, a PostgreSQL `FOR UPDATE` single-flight lock, cooldown timers, and fresh ground-truth labels. |
-| **4. Silent Schema Drift & Poison Pills** | Unvalidated producer JSON changes crash downstream consumers or silently distort drift windows. | **Confluent Schema Registry + DLQ**: Frame events with Confluent 5-byte magic headers (`0x00 + schema_id`) under `BACKWARD` compatibility; invalid or cross-topic messages route to `ml.inference.events.dlq`. |
-| **5. Cascading Infra Outages** | If Redis stalls or an MLflow artifact download fails, scoring endpoints return HTTP `500` or drop loaded models. | **Circuit Breakers & Graceful Degradation**: [`CircuitBreaker`](src/mlops_common/resilience.py) degrades Redis misses/outages cleanly to `DEFAULT_FEATURE_FALLBACKS`, [`AtomicModelHolder`](services/inference/app/model_loader.py) retains the live `@champion` on failed reloads, and Kafka runs behind a bounded async queue. |
-| **6. Risky Blind Deployments** | Overwriting production models without holdout parity checks or fast rollback causes silent revenue loss. | **Champion/Challenger Gate & Instant Rollback**: Requires matching MLflow signatures + holdout PR-AUC + calibration (`brier_score`) tracking before shifting `@champion`, hot-reloading via authenticated `POST /admin/reload`, and supporting 1-command rollback. |
+| Production Failure Mode                   | What Usually Goes Wrong                                                                                                                       | How This Platform Solves It                                                                                                                                                                                                                                                                                                      |
+| :---------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Training-Serving Skew**              | Feature formulas written in Pandas/SQL during training diverge from API code in production, silently corrupting predictions.                  | **Feast Single Definition (`credit_risk_v1`)**: `OnDemandFeatureView` (`loan_to_avg_tx_ratio`) and entity joins run identically for offline training (`MinIO Parquet`) and online serving (`Redis < 10ms`).                                                                                                                      |
+| **2. Future Data Leakage**                | Random row splits or naive joins leak post-outcome features into training sets, inflating offline accuracy that collapses live.               | **Point-in-Time Joins + Chronological Splits**: Feast enforces `feature_timestamp <= event_timestamp`, and [`preprocess.py`](pipelines/logic/preprocess.py) splits strictly by time before fitting scalers/encoders.                                                                                                             |
+| **3. Noisy Alerts & Retraining Storms**   | Standard p-value drift tests trigger on large samples (`N > 500`) from tiny statistical noise, causing runaway compute bills and oscillation. | **Dual-Gate KS + Transactional Policy Guard**: Pairs Evidently KS (`p < 0.05`) with effect-size filtering (`D >= 0.10`), then requires `>= 2` consecutive windows, a PostgreSQL `FOR UPDATE` single-flight lock, cooldown timers, and fresh ground-truth labels.                                                                 |
+| **4. Silent Schema Drift & Poison Pills** | Unvalidated producer JSON changes crash downstream consumers or silently distort drift windows.                                               | **Confluent Schema Registry + DLQ**: Frame events with Confluent 5-byte magic headers (`0x00 + schema_id`) under `BACKWARD` compatibility; invalid or cross-topic messages route to `ml.inference.events.dlq`.                                                                                                                   |
+| **5. Cascading Infra Outages**            | If Redis stalls or an MLflow artifact download fails, scoring endpoints return HTTP `500` or drop loaded models.                              | **Circuit Breakers & Graceful Degradation**: [`CircuitBreaker`](src/mlops_common/resilience.py) degrades Redis misses/outages cleanly to `DEFAULT_FEATURE_FALLBACKS`, [`AtomicModelHolder`](services/inference/app/model_loader.py) retains the live `@champion` on failed reloads, and Kafka runs behind a bounded async queue. |
+| **6. Risky Blind Deployments**            | Overwriting production models without holdout parity checks or fast rollback causes silent revenue loss.                                      | **Champion/Challenger Gate & Instant Rollback**: Requires matching MLflow signatures + holdout PR-AUC + calibration (`brier_score`) tracking before shifting `@champion`, hot-reloading via authenticated `POST /admin/reload`, and supporting 1-command rollback.                                                               |
 
 ---
 
@@ -83,19 +83,19 @@ flowchart LR
 
 ## Repository Structure
 
-| Path | Responsibility |
-| :--- | :--- |
-| [`src/mlops_common/`](src/mlops_common) | Typed [`PlatformSettings`](src/mlops_common/config.py), Pydantic contracts ([`schemas.py`](src/mlops_common/schemas.py)), [`schema_registry.py`](src/mlops_common/schema_registry.py) codec/client, [`resilience.py`](src/mlops_common/resilience.py) (`CircuitBreaker` & backoff), [`storage.py`](src/mlops_common/storage.py), Feast factory, and MLflow utilities |
-| [`feature_repo/`](feature_repo) | Feast Entities, `FileSource`, `FeatureView`, `OnDemandFeatureView` (`loan_to_avg_tx_ratio`), and `FeatureService` (`credit_risk_v1`) |
-| [`services/inference/`](services/inference) | FastAPI scorer (`/predict`, `/health`, `/ready`, `/admin/reload`, `/metrics`), circuit-protected Feast client, atomic `@champion` model holder, and async Kafka producer |
-| [`services/drift_worker/`](services/drift_worker) | Kafka consumer with Schema Registry validation, DLQ isolation, S3 baseline sync, and Evidently KS + effect-size detector |
-| [`services/retrain_controller/`](services/retrain_controller) | Drift-alert consumer, PostgreSQL Policy Guard state machine (`FOR UPDATE` locking), and KFP v2 / hot-reload dispatcher |
-| [`pipelines/`](pipelines) | KFP v2 DAG ([`retraining_pipeline.py`](pipelines/retraining_pipeline.py)), compiled IR YAML, dual-profile [`runner.py`](pipelines/runner.py), and stage logic (`snapshot`, `preprocess`, `train`, `evaluate`) |
-| [`data_sim/`](data_sim) | Synthetic credit-risk dataset generator (`baseline` & covariate-`shifted`), HTTP load generator, and closed-loop E2E verifier |
-| [`infra/`](infra) | PostgreSQL multi-DB bootstrap SQL, Prometheus scrape config, and pre-provisioned Grafana dashboard ([`mlops-platform.json`](infra/grafana/dashboards/mlops-platform.json)) |
-| [`k8s/`](k8s) | Hardened Kubernetes Deployments, Services, HPA, PDB, Secrets/ConfigMap, and KinD + KFP Standalone guide |
-| [`scripts/`](scripts) | One-step Windows (`bootstrap.ps1`), Linux/macOS (`bootstrap.sh`), and champion rollback scripts |
-| [`tests/`](tests) | Unit & E2E integration suites covering Feast parity, Evidently drift, Policy Guard transitions, KFP compilation, Schema Registry contracts, RFC 7807 errors, Bearer auth, and Circuit Breaker recovery |
+| Path                                                          | Responsibility                                                                                                                                                                                                                                                                                                                                                       |
+| :------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`src/mlops_common/`](src/mlops_common)                       | Typed [`PlatformSettings`](src/mlops_common/config.py), Pydantic contracts ([`schemas.py`](src/mlops_common/schemas.py)), [`schema_registry.py`](src/mlops_common/schema_registry.py) codec/client, [`resilience.py`](src/mlops_common/resilience.py) (`CircuitBreaker` & backoff), [`storage.py`](src/mlops_common/storage.py), Feast factory, and MLflow utilities |
+| [`feature_repo/`](feature_repo)                               | Feast Entities, `FileSource`, `FeatureView`, `OnDemandFeatureView` (`loan_to_avg_tx_ratio`), and `FeatureService` (`credit_risk_v1`)                                                                                                                                                                                                                                 |
+| [`services/inference/`](services/inference)                   | FastAPI scorer (`/predict`, `/health`, `/ready`, `/admin/reload`, `/metrics`), circuit-protected Feast client, atomic `@champion` model holder, and async Kafka producer                                                                                                                                                                                             |
+| [`services/drift_worker/`](services/drift_worker)             | Kafka consumer with Schema Registry validation, DLQ isolation, S3 baseline sync, and Evidently KS + effect-size detector                                                                                                                                                                                                                                             |
+| [`services/retrain_controller/`](services/retrain_controller) | Drift-alert consumer, PostgreSQL Policy Guard state machine (`FOR UPDATE` locking), and KFP v2 / hot-reload dispatcher                                                                                                                                                                                                                                               |
+| [`pipelines/`](pipelines)                                     | KFP v2 DAG ([`retraining_pipeline.py`](pipelines/retraining_pipeline.py)), compiled IR YAML, dual-profile [`runner.py`](pipelines/runner.py), and stage logic (`snapshot`, `preprocess`, `train`, `evaluate`)                                                                                                                                                        |
+| [`data_sim/`](data_sim)                                       | Synthetic credit-risk dataset generator (`baseline` & covariate-`shifted`), HTTP load generator, and closed-loop E2E verifier                                                                                                                                                                                                                                        |
+| [`infra/`](infra)                                             | PostgreSQL multi-DB bootstrap SQL, Prometheus scrape config, and pre-provisioned Grafana dashboard ([`mlops-platform.json`](infra/grafana/dashboards/mlops-platform.json))                                                                                                                                                                                           |
+| [`k8s/`](k8s)                                                 | Hardened Kubernetes Deployments, Services, HPA, PDB, Secrets/ConfigMap, and KinD + KFP Standalone guide                                                                                                                                                                                                                                                              |
+| [`scripts/`](scripts)                                         | One-step Windows (`bootstrap.ps1`), Linux/macOS (`bootstrap.sh`), and champion rollback scripts                                                                                                                                                                                                                                                                      |
+| [`tests/`](tests)                                             | Unit & E2E integration suites covering Feast parity, Evidently drift, Policy Guard transitions, KFP compilation, Schema Registry contracts, RFC 7807 errors, Bearer auth, and Circuit Breaker recovery                                                                                                                                                               |
 
 ---
 
@@ -134,24 +134,24 @@ uv run python -m data_sim.verify_closed_loop
 
 ## Service Endpoints & Event Contracts
 
-| Service | URL | Purpose |
-| :--- | :--- | :--- |
-| FastAPI Inference API | `http://localhost:8000/docs` | Real-time scoring (`/predict`), `/health`, `/ready`, `/metrics`, `/admin/reload` |
-| Kafka Schema Registry | `http://localhost:8081/subjects` | Confluent JSON Schema contracts & `BACKWARD` compatibility governance |
-| MLflow Model Registry | `http://localhost:5000` | Experiment metrics, DVC hashes, signatures, `@champion`/`@challenger` aliases |
-| MinIO S3 Console | `http://localhost:9001` | Buckets (`feast-offline`, `dvc-storage`, `mlflow-artifacts`, `drift-reports`) |
-| Evidently Worker Metrics | `http://localhost:8001/metrics` | Per-feature KS p-values, KS statistics, drifted feature share, DLQ metrics |
-| Retrain Controller Metrics | `http://localhost:8002/metrics` | Policy Guard decision counters |
-| Grafana | `http://localhost:3000` | Pre-provisioned MLOps dashboard (`admin` / `admin`) |
-| Prometheus | `http://localhost:9090` | Metric scraping & query console |
+| Service                    | URL                              | Purpose                                                                          |
+| :------------------------- | :------------------------------- | :------------------------------------------------------------------------------- |
+| FastAPI Inference API      | `http://localhost:8000/docs`     | Real-time scoring (`/predict`), `/health`, `/ready`, `/metrics`, `/admin/reload` |
+| Kafka Schema Registry      | `http://localhost:8081/subjects` | Confluent JSON Schema contracts & `BACKWARD` compatibility governance            |
+| MLflow Model Registry      | `http://localhost:5000`          | Experiment metrics, DVC hashes, signatures, `@champion`/`@challenger` aliases    |
+| MinIO S3 Console           | `http://localhost:9001`          | Buckets (`feast-offline`, `dvc-storage`, `mlflow-artifacts`, `drift-reports`)    |
+| Evidently Worker Metrics   | `http://localhost:8001/metrics`  | Per-feature KS p-values, KS statistics, drifted feature share, DLQ metrics       |
+| Retrain Controller Metrics | `http://localhost:8002/metrics`  | Policy Guard decision counters                                                   |
+| Grafana                    | `http://localhost:3000`          | Pre-provisioned MLOps dashboard (`admin` / `admin`)                              |
+| Prometheus                 | `http://localhost:9090`          | Metric scraping & query console                                                  |
 
 ### Kafka Topic Contracts (`BACKWARD` Compatibility)
 
-| Topic | Schema Registry Subject | Payload Model | Failure / Poison-Pill Handling |
-| :--- | :--- | :--- | :--- |
-| `ml.inference.events` | `ml.inference.events-value` | `InferenceEvent` (`1.0.0`) | Routed to `ml.inference.events.dlq` with error headers |
-| `ml.drift.alerts` | `ml.drift.alerts-value` | `DriftAlertEvent` (`1.0.0`) | Rejected (`INVALID_CONTRACT`), logged, and offset committed |
-| `ml.retraining.events` | `ml.retraining.events-value` | `RetrainingAuditEvent` (`1.0.0`) | Enforced by strict producer contract encoding |
+| Topic                  | Schema Registry Subject      | Payload Model                    | Failure / Poison-Pill Handling                              |
+| :--------------------- | :--------------------------- | :------------------------------- | :---------------------------------------------------------- |
+| `ml.inference.events`  | `ml.inference.events-value`  | `InferenceEvent` (`1.0.0`)       | Routed to `ml.inference.events.dlq` with error headers      |
+| `ml.drift.alerts`      | `ml.drift.alerts-value`      | `DriftAlertEvent` (`1.0.0`)      | Rejected (`INVALID_CONTRACT`), logged, and offset committed |
+| `ml.retraining.events` | `ml.retraining.events-value` | `RetrainingAuditEvent` (`1.0.0`) | Enforced by strict producer contract encoding               |
 
 ---
 
@@ -184,23 +184,23 @@ uv run python -m mlops_common.schema_registry --check-only
 
 See [`.env.example`](.env.example) for the complete inventory:
 
-| Variable | Example Default | Description |
-| :--- | :--- | :--- |
-| `EXECUTION_PROFILE` | `local_runner` | `local_runner` (KFP local) or `kfp_cluster` (remote KFP API) |
-| `POSTGRES_HOST` | `localhost` | Postgres host (`postgres` inside Docker network) |
-| `REDIS_HOST` | `localhost` | Feast online store Redis host |
-| `MINIO_ENDPOINT_URL` | `http://localhost:9000` | S3-compatible endpoint for Parquet, DVC, MLflow & Evidently reports |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka KRaft bootstrap servers (`kafka:29092` inside Docker) |
-| `SCHEMA_REGISTRY_URL` | `http://localhost:8081` | Confluent Schema Registry endpoint (`schema-registry:8081` in Docker) |
-| `SCHEMA_REGISTRY_STRICT` | `true` | Enforce 5-byte Confluent wire framing and contract ownership checks |
-| `API_ADMIN_TOKEN` | `""` | Optional Bearer token guarding `POST /admin/reload` |
-| `API_INFERENCE_TOKEN` | `""` | Optional Bearer token guarding `POST /predict` |
-| `REDIS_CIRCUIT_BREAKER_THRESHOLD` | `5` | Consecutive Feast Redis errors before opening the circuit breaker |
-| `DRIFT_KS_PVALUE_THRESHOLD` | `0.05` | Kolmogorov-Smirnov significance p-value threshold |
-| `DRIFT_EFFECT_SIZE_THRESHOLD` | `0.10` | Minimum KS D-statistic effect size preventing large-N false positives |
-| `RETRAIN_CONSECUTIVE_WINDOWS` | `2` | Consecutive drifted windows required before triggering retraining |
-| `RETRAIN_COOLDOWN_SECONDS` | `300` | Cooldown window between automated retraining triggers |
-| `RETRAIN_MIN_NEW_LABELED_ROWS` | `200` | Minimum fresh labeled records required in offline store before retraining |
+| Variable                          | Example Default         | Description                                                               |
+| :-------------------------------- | :---------------------- | :------------------------------------------------------------------------ |
+| `EXECUTION_PROFILE`               | `local_runner`          | `local_runner` (KFP local) or `kfp_cluster` (remote KFP API)              |
+| `POSTGRES_HOST`                   | `localhost`             | Postgres host (`postgres` inside Docker network)                          |
+| `REDIS_HOST`                      | `localhost`             | Feast online store Redis host                                             |
+| `MINIO_ENDPOINT_URL`              | `http://localhost:9000` | S3-compatible endpoint for Parquet, DVC, MLflow & Evidently reports       |
+| `KAFKA_BOOTSTRAP_SERVERS`         | `localhost:9092`        | Kafka KRaft bootstrap servers (`kafka:29092` inside Docker)               |
+| `SCHEMA_REGISTRY_URL`             | `http://localhost:8081` | Confluent Schema Registry endpoint (`schema-registry:8081` in Docker)     |
+| `SCHEMA_REGISTRY_STRICT`          | `true`                  | Enforce 5-byte Confluent wire framing and contract ownership checks       |
+| `API_ADMIN_TOKEN`                 | `""`                    | Optional Bearer token guarding `POST /admin/reload`                       |
+| `API_INFERENCE_TOKEN`             | `""`                    | Optional Bearer token guarding `POST /predict`                            |
+| `REDIS_CIRCUIT_BREAKER_THRESHOLD` | `5`                     | Consecutive Feast Redis errors before opening the circuit breaker         |
+| `DRIFT_KS_PVALUE_THRESHOLD`       | `0.05`                  | Kolmogorov-Smirnov significance p-value threshold                         |
+| `DRIFT_EFFECT_SIZE_THRESHOLD`     | `0.10`                  | Minimum KS D-statistic effect size preventing large-N false positives     |
+| `RETRAIN_CONSECUTIVE_WINDOWS`     | `2`                     | Consecutive drifted windows required before triggering retraining         |
+| `RETRAIN_COOLDOWN_SECONDS`        | `300`                   | Cooldown window between automated retraining triggers                     |
+| `RETRAIN_MIN_NEW_LABELED_ROWS`    | `200`                   | Minimum fresh labeled records required in offline store before retraining |
 
 ---
 
