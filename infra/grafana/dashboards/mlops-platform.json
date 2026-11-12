@@ -1,0 +1,78 @@
+{
+  "title": "Autonomous MLOps Platform Overview",
+  "uid": "autonomous-mlops-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Inference Latency p95 (seconds)",
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 8},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(inference_latency_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p95 Inference"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(feast_online_lookup_seconds_bucket[1m])) by (le))",
+          "legendFormat": "p95 Feast Redis"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Evidently Drifted Feature Share",
+      "gridPos": {"x": 8, "y": 0, "w": 8, "h": 8},
+      "targets": [
+        {
+          "expr": "drift_worker_feature_share",
+          "legendFormat": "Drifted Share"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Kolmogorov-Smirnov p-values per Feature",
+      "gridPos": {"x": 16, "y": 0, "w": 8, "h": 8},
+      "targets": [
+        {
+          "expr": "drift_worker_ks_pvalue",
+          "legendFormat": "{{feature}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Retraining Controller Decisions",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "increase(retrain_controller_decisions_total[5m])",
+          "legendFormat": "{{decision}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Kafka Telemetry & Feast Fallback Counters",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "rate(inference_kafka_emit_total[1m])",
+          "legendFormat": "Kafka {{status}}"
+        },
+        {
+          "expr": "rate(feast_online_fallback_total[1m])",
+          "legendFormat": "Fallback {{feature_name}}"
+        }
+      ]
+    }
+  ]
+}
+

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Environment & Secrets
+.env
+*.pem
+*.key
+
+# Local Data & Outputs (tracked via DVC / MinIO)
+data/raw/*
+data/processed/*
+data/snapshots/*
+!data/.gitkeep
+local_outputs/
+mlruns/
+mlartifacts/
+*.parquet
+*.db
+*.sqlite
+
+# DVC tmp
+.dvc/tmp/
+.dvc/cache/
+.dvc/config.local
+
+# Coverage & OS
+.coverage
+htmlcov/
+.DS_Store
+Thumbs.db
+

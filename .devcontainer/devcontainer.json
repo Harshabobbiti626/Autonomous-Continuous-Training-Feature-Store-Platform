@@ -1,0 +1,25 @@
+{
+  "name": "Autonomous Continuous Training & Feature Store Platform",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "version": "latest",
+      "moby": true
+    },
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {
+      "version": "latest",
+      "helm": "latest",
+      "minikube": "none"
+    }
+  },
+  "postCreateCommand": "curl -LsSf https://astral.sh/uv/install.sh | sh && ~/.local/bin/uv sync --python 3.12",
+  "forwardPorts": [3000, 5000, 8000, 8001, 8002, 9000, 9001, 9090],
+  "portsAttributes": {
+    "3000": { "label": "Grafana" },
+    "5000": { "label": "MLflow Registry" },
+    "8000": { "label": "FastAPI Inference" },
+    "9001": { "label": "MinIO Console" },
+    "9090": { "label": "Prometheus" }
+  }
+}
+

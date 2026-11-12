@@ -1,0 +1,481 @@
+# PIPELINE DEFINITION
+# Name: credit-risk-continuous-retraining
+# Description: Feast + DVC + MLflow closed-loop continuous training pipeline.
+# Inputs:
+#    kfp_run_id: str [Default: 'local-run']
+#    min_pr_auc: float [Default: 0.5]
+#    regression_tolerance: float [Default: 0.0]
+#    trigger_reason: str [Default: 'manual']
+components:
+  comp-evaluate-and-promote-op:
+    executorLabel: exec-evaluate-and-promote-op
+    inputDefinitions:
+      artifacts:
+        reference_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        test_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        challenger_version:
+          parameterType: STRING
+        min_pr_auc:
+          defaultValue: 0.5
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+        regression_tolerance:
+          defaultValue: 0.0
+          isOptional: true
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      parameters:
+        challenger_version:
+          parameterType: STRING
+        promoted:
+          parameterType: BOOLEAN
+        reason:
+          parameterType: STRING
+  comp-extract-snapshot-op:
+    executorLabel: exec-extract-snapshot-op
+    inputDefinitions:
+      parameters:
+        kfp_run_id:
+          parameterType: STRING
+        trigger_reason:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        snapshot_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        dvc_data_hash:
+          parameterType: STRING
+        dvc_uri:
+          parameterType: STRING
+        row_count:
+          parameterType: NUMBER_INTEGER
+        window_end:
+          parameterType: STRING
+        window_start:
+          parameterType: STRING
+  comp-train-model-op:
+    executorLabel: exec-train-model-op
+    inputDefinitions:
+      artifacts:
+        reference_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        test_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        train_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        val_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        dvc_data_hash:
+          parameterType: STRING
+        dvc_uri:
+          parameterType: STRING
+        kfp_run_id:
+          parameterType: STRING
+        null_rates_json:
+          parameterType: STRING
+        trigger_reason:
+          parameterType: STRING
+        window_end:
+          parameterType: STRING
+        window_start:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Metrics
+            schemaVersion: 0.0.1
+      parameters:
+        mlflow_run_id:
+          parameterType: STRING
+        model_version:
+          parameterType: STRING
+        test_pr_auc:
+          parameterType: NUMBER_DOUBLE
+  comp-validate-and-split-op:
+    executorLabel: exec-validate-and-split-op
+    inputDefinitions:
+      artifacts:
+        snapshot_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        reference_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        test_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        train_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        val_dataset:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        null_rates_json:
+          parameterType: STRING
+        test_rows:
+          parameterType: NUMBER_INTEGER
+        train_rows:
+          parameterType: NUMBER_INTEGER
+        val_rows:
+          parameterType: NUMBER_INTEGER
+deploymentSpec:
+  executors:
+    exec-evaluate-and-promote-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - evaluate_and_promote_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef evaluate_and_promote_op(\n    test_dataset: Input[Dataset],\n\
+          \    reference_dataset: Input[Dataset],\n    challenger_version: str,\n\
+          \    min_pr_auc: float = 0.50,\n    regression_tolerance: float = 0.0,\n\
+          ) -> NamedTuple(  # type: ignore[valid-type]\n    \"EvalOutputs\",\n   \
+          \ [\n        (\"promoted\", bool),\n        (\"reason\", str),\n       \
+          \ (\"challenger_version\", str),\n    ],\n):\n    \"\"\"Compare @challenger\
+          \ vs @champion on holdout and atomically shift @champion alias.\"\"\"\n\
+          \    from pathlib import Path\n    from typing import NamedTuple\n\n   \
+          \ from mlops_common.config import get_settings\n    from pipelines.logic.evaluate\
+          \ import evaluate_and_promote_champion\n\n    settings = get_settings()\n\
+          \    decision = evaluate_and_promote_champion(\n        settings=settings,\n\
+          \        test_path=Path(test_dataset.path),\n        reference_path=Path(reference_dataset.path),\n\
+          \        challenger_version=challenger_version,\n        min_pr_auc=min_pr_auc,\n\
+          \        regression_tolerance=regression_tolerance,\n        sync_baseline_to_s3=True,\n\
+          \    )\n\n    class Outputs(NamedTuple):\n        promoted: bool\n     \
+          \   reason: str\n        challenger_version: str\n    return Outputs(\n\
+          \        promoted=decision.promoted,\n        reason=decision.reason,\n\
+          \        challenger_version=decision.challenger_version,\n    )\n\n"
+        image: mlops-platform:latest
+    exec-extract-snapshot-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - extract_snapshot_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef extract_snapshot_op(\n    trigger_reason: str,\n    kfp_run_id:\
+          \ str,\n    snapshot_dataset: Output[Dataset],\n) -> NamedTuple(  # type:\
+          \ ignore[valid-type]\n    \"SnapshotOutputs\",\n    [\n        (\"dvc_data_hash\"\
+          , str),\n        (\"dvc_uri\", str),\n        (\"window_start\", str),\n\
+          \        (\"window_end\", str),\n        (\"row_count\", int),\n    ],\n\
+          ):\n    \"\"\"Extract point-in-time historical features from Feast and version\
+          \ snapshot via DVC/S3.\"\"\"\n    from pathlib import Path\n    from typing\
+          \ import NamedTuple\n\n    from mlops_common.config import get_settings\n\
+          \    from pipelines.logic.snapshot import extract_and_version_snapshot\n\
+          \n    settings = get_settings()\n    out_dir = Path(snapshot_dataset.path).parent\n\
+          \    result = extract_and_version_snapshot(\n        settings=settings,\n\
+          \        output_dir=out_dir,\n        upload_to_s3=True,\n    )\n    Path(snapshot_dataset.path).parent.mkdir(parents=True,\
+          \ exist_ok=True)\n    Path(result.snapshot_path).replace(snapshot_dataset.path)\n\
+          \    snapshot_dataset.metadata[\"dvc_data_hash\"] = result.dvc_data_hash\n\
+          \    snapshot_dataset.metadata[\"trigger_reason\"] = trigger_reason\n  \
+          \  snapshot_dataset.metadata[\"kfp_run_id\"] = kfp_run_id\n\n    class Outputs(NamedTuple):\n\
+          \        dvc_data_hash: str\n        dvc_uri: str\n        window_start:\
+          \ str\n        window_end: str\n        row_count: int\n    return Outputs(\n\
+          \        dvc_data_hash=result.dvc_data_hash,\n        dvc_uri=result.dvc_uri,\n\
+          \        window_start=result.window_start,\n        window_end=result.window_end,\n\
+          \        row_count=result.row_count,\n    )\n\n"
+        image: mlops-platform:latest
+    exec-train-model-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_model_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_model_op(\n    train_dataset: Input[Dataset],\n    val_dataset:\
+          \ Input[Dataset],\n    test_dataset: Input[Dataset],\n    reference_dataset:\
+          \ Input[Dataset],\n    dvc_data_hash: str,\n    dvc_uri: str,\n    window_start:\
+          \ str,\n    window_end: str,\n    null_rates_json: str,\n    kfp_run_id:\
+          \ str,\n    trigger_reason: str,\n    metrics: Output[Metrics],\n) -> NamedTuple(\
+          \  # type: ignore[valid-type]\n    \"TrainOutputs\",\n    [\n        (\"\
+          mlflow_run_id\", str),\n        (\"model_version\", str),\n        (\"test_pr_auc\"\
+          , float),\n    ],\n):\n    \"\"\"Train candidate baselines, log lineage\
+          \ & signature to MLflow, and tag @challenger.\"\"\"\n    import json\n \
+          \   from pathlib import Path\n    from typing import NamedTuple\n\n    from\
+          \ mlops_common.config import get_settings\n    from pipelines.logic.train\
+          \ import train_and_log_model\n\n    settings = get_settings()\n    artifact_dir\
+          \ = Path(train_dataset.path).parent / \"train_artifacts\"\n    result =\
+          \ train_and_log_model(\n        settings=settings,\n        train_path=Path(train_dataset.path),\n\
+          \        val_path=Path(val_dataset.path),\n        test_path=Path(test_dataset.path),\n\
+          \        reference_path=Path(reference_dataset.path),\n        artifact_dir=artifact_dir,\n\
+          \        dvc_data_hash=dvc_data_hash,\n        dvc_uri=dvc_uri,\n      \
+          \  window_start=window_start,\n        window_end=window_end,\n        null_rates=json.loads(null_rates_json),\n\
+          \        kfp_run_id=kfp_run_id,\n        trigger_reason=trigger_reason,\n\
+          \    )\n    metrics.log_metric(\"val_pr_auc\", result.val_pr_auc)\n    metrics.log_metric(\"\
+          test_pr_auc\", result.test_pr_auc)\n    metrics.log_metric(\"test_roc_auc\"\
+          , result.test_roc_auc)\n    metrics.log_metric(\"test_f1\", result.test_f1)\n\
+          \n    class Outputs(NamedTuple):\n        mlflow_run_id: str\n        model_version:\
+          \ str\n        test_pr_auc: float\n    return Outputs(\n        mlflow_run_id=result.mlflow_run_id,\n\
+          \        model_version=result.model_version,\n        test_pr_auc=result.test_pr_auc,\n\
+          \    )\n\n"
+        image: mlops-platform:latest
+    exec-validate-and-split-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - validate_and_split_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kfp==2.16.1'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef validate_and_split_op(\n    snapshot_dataset: Input[Dataset],\n\
+          \    train_dataset: Output[Dataset],\n    val_dataset: Output[Dataset],\n\
+          \    test_dataset: Output[Dataset],\n    reference_dataset: Output[Dataset],\n\
+          ) -> NamedTuple(  # type: ignore[valid-type]\n    \"SplitOutputs\",\n  \
+          \  [\n        (\"null_rates_json\", str),\n        (\"train_rows\", int),\n\
+          \        (\"val_rows\", int),\n        (\"test_rows\", int),\n    ],\n):\n\
+          \    \"\"\"Validate snapshot schema and split chronologically before fitting\
+          \ preprocessors.\"\"\"\n    import json\n    from pathlib import Path\n\
+          \    from typing import NamedTuple\n\n    from pipelines.logic.preprocess\
+          \ import validate_and_chronological_split\n\n    work_dir = Path(train_dataset.path).parent\
+          \ / \"splits\"\n    result = validate_and_chronological_split(\n       \
+          \ snapshot_path=Path(snapshot_dataset.path),\n        output_dir=work_dir,\n\
+          \    )\n    for dest in (train_dataset.path, val_dataset.path, test_dataset.path,\
+          \ reference_dataset.path):\n        Path(dest).parent.mkdir(parents=True,\
+          \ exist_ok=True)\n    Path(result.train_path).replace(train_dataset.path)\n\
+          \    Path(result.val_path).replace(val_dataset.path)\n    Path(result.test_path).replace(test_dataset.path)\n\
+          \    Path(result.reference_path).replace(reference_dataset.path)\n\n   \
+          \ class Outputs(NamedTuple):\n        null_rates_json: str\n        train_rows:\
+          \ int\n        val_rows: int\n        test_rows: int\n    return Outputs(\n\
+          \        null_rates_json=json.dumps(result.null_rates),\n        train_rows=result.train_rows,\n\
+          \        val_rows=result.val_rows,\n        test_rows=result.test_rows,\n\
+          \    )\n\n"
+        image: mlops-platform:latest
+pipelineInfo:
+  description: Feast + DVC + MLflow closed-loop continuous training pipeline.
+  name: credit-risk-continuous-retraining
+root:
+  dag:
+    tasks:
+      evaluate-and-promote-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-evaluate-and-promote-op
+        dependentTasks:
+        - train-model-op
+        - validate-and-split-op
+        inputs:
+          artifacts:
+            reference_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: reference_dataset
+                producerTask: validate-and-split-op
+            test_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: test_dataset
+                producerTask: validate-and-split-op
+          parameters:
+            challenger_version:
+              taskOutputParameter:
+                outputParameterKey: model_version
+                producerTask: train-model-op
+            min_pr_auc:
+              componentInputParameter: min_pr_auc
+            regression_tolerance:
+              componentInputParameter: regression_tolerance
+        taskInfo:
+          name: evaluate-and-promote-op
+      extract-snapshot-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-extract-snapshot-op
+        inputs:
+          parameters:
+            kfp_run_id:
+              componentInputParameter: kfp_run_id
+            trigger_reason:
+              componentInputParameter: trigger_reason
+        taskInfo:
+          name: extract-snapshot-op
+      train-model-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-model-op
+        dependentTasks:
+        - extract-snapshot-op
+        - validate-and-split-op
+        inputs:
+          artifacts:
+            reference_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: reference_dataset
+                producerTask: validate-and-split-op
+            test_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: test_dataset
+                producerTask: validate-and-split-op
+            train_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: train_dataset
+                producerTask: validate-and-split-op
+            val_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: val_dataset
+                producerTask: validate-and-split-op
+          parameters:
+            dvc_data_hash:
+              taskOutputParameter:
+                outputParameterKey: dvc_data_hash
+                producerTask: extract-snapshot-op
+            dvc_uri:
+              taskOutputParameter:
+                outputParameterKey: dvc_uri
+                producerTask: extract-snapshot-op
+            kfp_run_id:
+              componentInputParameter: kfp_run_id
+            null_rates_json:
+              taskOutputParameter:
+                outputParameterKey: null_rates_json
+                producerTask: validate-and-split-op
+            trigger_reason:
+              componentInputParameter: trigger_reason
+            window_end:
+              taskOutputParameter:
+                outputParameterKey: window_end
+                producerTask: extract-snapshot-op
+            window_start:
+              taskOutputParameter:
+                outputParameterKey: window_start
+                producerTask: extract-snapshot-op
+        taskInfo:
+          name: train-model-op
+      validate-and-split-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-validate-and-split-op
+        dependentTasks:
+        - extract-snapshot-op
+        inputs:
+          artifacts:
+            snapshot_dataset:
+              taskOutputArtifact:
+                outputArtifactKey: snapshot_dataset
+                producerTask: extract-snapshot-op
+        taskInfo:
+          name: validate-and-split-op
+  inputDefinitions:
+    parameters:
+      kfp_run_id:
+        defaultValue: local-run
+        isOptional: true
+        parameterType: STRING
+      min_pr_auc:
+        defaultValue: 0.5
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      regression_tolerance:
+        defaultValue: 0.0
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      trigger_reason:
+        defaultValue: manual
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.16.1
